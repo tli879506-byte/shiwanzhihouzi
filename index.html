@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>好梦有限公司 · Good Dream Co.</title>
+<style>
+  html,body{margin:0;height:100%;background:#101512;overflow:hidden;}
+  #wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;}
+  canvas{image-rendering:pixelated;image-rendering:crisp-edges;background:#101512;cursor:pointer;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="480" height="320"></canvas></div>
+<script>
+"use strict";
+/* ============================================================
+   好梦有限公司 —— 猴子打字机  (weekend jam build)
+   palette: 灰绿#4a5c4f  橙#d4724a  真红#c0392b  终端绿#33ff33  暖黄#f4d03f
+   ============================================================ */
+const W=480,H=320;
+const cv=document.getElementById('game'),ctx=cv.getContext('2d');
+const PAL={green:'#4a5c4f',greenDk:'#2e3a32',greenDkr:'#1c241f',orange:'#d4724a',red:'#c0392b',term:'#33ff33',termDim:'#1d7a1d',yellow:'#f4d03f',ink:'#0d110e',paper:'#d9d2b8',gray:'#8a9388'};
+function fit(){const s=Math.max(1,Math.floor(Math.min(innerWidth/W,innerHeight/H)));cv.style.width=W*s+'px';cv.style.height=H*s+'px';}
+addEventListener('resize',fit);fit();
+ctx.imageSmoothingEnabled=false;
+const FONT=(s)=>s+'px "Courier New","SimSun","NSimSun",monospace';
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const ri=(a,b)=>Math.floor(rnd(a,b+1));
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+
+/* ---------------- audio (all generated, no files) ---------------- */
+let AC=null,noiseGain=null,clatterOn=false,clatterRate=0;
+function audioInit(){
+  if(AC)return;
+  try{
+    AC=new (window.AudioContext||window.webkitAudioContext)();
+    const len=AC.sampleRate*2,buf=AC.createBuffer(1,len,AC.sampleRate),d=buf.getChannelData(0);
+    for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*0.5;
+    const src=AC.createBufferSource();src.buffer=buf;src.loop=true;
+    const lp=AC.createBiquadFilter();lp.type='lowpass';lp.frequency.value=900;
+    noiseGain=AC.createGain();noiseGain.gain.value=0.0;
+    src.connect(lp);lp.connect(noiseGain);noiseGain.connect(AC.destination);src.start();
+  }catch(e){AC=null;}
+}
+function setNoise(v){if(noiseGain)noiseGain.gain.linearRampToValueAtTime(v,AC.currentTime+0.5);}
+function click1(vol=0.15,hz=2200){ /* one typewriter click */
+  if(!AC)return;
+  const t=AC.currentTime;
+  const o=AC.createOscillator(),g=AC.createGain();
+  o.type='square';o.frequency.value=hz*rnd(0.85,1.15);
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.03);
+  o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+0.04);
+}
+function ding(){if(!AC)return;const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.type='triangle';o.frequency.value=1320;g.gain.setValueAtTime(0.12,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.5);o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+0.5);}
+function buzz(){if(!AC)return;const t=AC.currentTime,o=AC.createOscillator(),g=AC.createGain();o.type='sawtooth';o.frequency.value=90;g.gain.setValueAtTime(0.18,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.6);o.connect(g);g.connect(AC.destination);o.start(t);o.stop(t+0.6);}
+setInterval(()=>{ if(clatterOn&&AC){ for(let i=0;i<clatterRate;i++) if(Math.random()<0.8) click1(rnd(0.02,0.07),rnd(1500,3500)); } },60);
+
+/* ---------------- tiny sprite helpers ---------------- */
+function drawPerson(x,y,shirt,scale=2){ // 8x12 pixel person, anchored top-left
+  const s=scale;
+  ctx.fillStyle='#e8c39e';ctx.fillRect(x+2*s,y,4*s,3*s);          // head
+  ctx.fillStyle='#222';ctx.fillRect(x+2*s,y,4*s,1*s);              // hair
+  ctx.fillStyle=shirt;ctx.fillRect(x+1*s,y+3*s,6*s,5*s);           // body
+  ctx.fillStyle='#2b2b2b';ctx.fillRect(x+1*s,y+8*s,2*s,4*s);       // legs
+  ctx.fillRect(x+5*s,y+8*s,2*s,4*s);
+}
+function drawMonkey(x,y,s=1,phase=0){
+  ctx.fillStyle='#6b4a2f';
+  ctx.fillRect(x+1*s,y,4*s,3*s);            // head
+  ctx.fillRect(x,y+3*s,6*s,4*s);            // body
+  ctx.fillStyle='#c9a06a';ctx.fillRect(x+2*s,y+1*s,2*s,2*s); // face
+  // arms bob with phase
+  const up=Math.sin(phase)>0?0:1;
+  ctx.fillStyle='#6b4a2f';
+  ctx.fillRect(x-1*s,y+(3+up)*s,1*s,2*s);
+  ctx.fillRect(x+6*s,y+(4-up)*s,1*s,2*s);
+  // typewriter
+  ctx.fillStyle='#333';ctx.fillRect(x-1*s,y+7*s,8*s,2*s);
+  ctx.fillStyle='#111';ctx.fillRect(x,y+6*s,6*s,1*s);
+}
+function officeBG(dark=0){
+  ctx.fillStyle=dark? PAL.greenDkr : PAL.greenDk; ctx.fillRect(0,0,W,H);
+  // floor grid
+  ctx.strokeStyle=dark?'#141b16':'#26302a';ctx.lineWidth=1;
+  for(let x=0;x<=W;x+=32){ctx.beginPath();ctx.moveTo(x,40);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=40;y<=H;y+=32){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  // cubicles
+  ctx.fillStyle=dark?'#232d26':'#3a4a3f';
+  for(let r=0;r<3;r++)for(let c=0;c<5;c++){const x=30+c*88,y=70+r*80;ctx.fillRect(x,y,60,36);ctx.fillStyle=dark?'#161d18':'#2c382f';ctx.fillRect(x+6,y+6,20,12);ctx.fillStyle=dark?'#232d26':'#3a4a3f';}
+  // fluorescent bar
+  ctx.fillStyle=dark?'#1a221c':'#5a6c5f';ctx.fillRect(0,0,W,10);
+  if(!dark&&Math.random()<0.02){ctx.fillStyle='#7c8f80';ctx.fillRect(ri(0,W-60),0,60,10);}
+}
+
+/* ---------------- typewriter dialog system ---------------- */
+const dlg={lines:[],idx:0,shown:0,speed:26,active:false,done:null,timer:0};
+function say(lines,done){dlg.lines=lines;dlg.idx=0;dlg.shown=0;dlg.active=true;dlg.done=done||null;dlg.timer=0;}
+function dlgUpdate(dt){
+  if(!dlg.active)return;
+  const line=dlg.lines[dlg.idx]||'';
+  if(dlg.shown<line.length){dlg.timer+=dt;const step=1000/dlg.speed;
+    while(dlg.timer>step&&dlg.shown<line.length){dlg.timer-=step;dlg.shown++;if(dlg.shown%2)click1(0.05,2600);}}
+}
+function dlgClick(){
+  if(!dlg.active)return false;
+  const line=dlg.lines[dlg.idx]||'';
+  if(dlg.shown<line.length){dlg.shown=line.length;}
+  else{dlg.idx++;dlg.shown=0;
+    if(dlg.idx>=dlg.lines.length){dlg.active=false;if(dlg.done)dlg.done();}}
+  return true;
+}
+function dlgDraw(){
+  if(!dlg.active)return;
+  const bx=16,by=H-78,bw=W-32,bh=64;
+  ctx.fillStyle='rgba(10,14,11,0.92)';ctx.fillRect(bx,by,bw,bh);
+  ctx.strokeStyle=PAL.term;ctx.lineWidth=1;ctx.strokeRect(bx+0.5,by+0.5,bw-1,bh-1);
+  ctx.fillStyle=PAL.term;ctx.font=FONT(13);ctx.textBaseline='top';
+  const line=(dlg.lines[dlg.idx]||'').slice(0,dlg.shown);
+  wrapText(line,bx+10,by+10,bw-20,17);
+  if(dlg.shown>=(dlg.lines[dlg.idx]||'').length&&Math.floor(t/400)%2===0){
+    ctx.fillText('▼',bx+bw-20,by+bh-18);}
+}
+function wrapText(str,x,y,maxw,lh){
+  let cx=x,cy=y;ctx.textBaseline='top';
+  for(const ch of str){const w=ctx.measureText(ch).width;
+    if(cx+w>x+maxw){cx=x;cy+=lh;}
+    ctx.fillText(ch,cx,cy);cx+=w;}
+}
+
+/* ---------------- fragments ---------------- */
+const frags={tear:false,note:false,word:false};
+const fragCount=()=>(frags.tear?1:0)+(frags.note?1:0)+(frags.word?1:0);
+let toast=null; // {text,t}
+function showToast(text){toast={text,t:0};ding();}
+function toastDraw(dt){
+  if(!toast)return;toast.t+=dt;
+  if(toast.t>2600){toast=null;return;}
+  const a=toast.t<300?toast.t/300:(toast.t>2200?(2600-toast.t)/400:1);
+  ctx.globalAlpha=a;
+  ctx.fillStyle='rgba(0,0,0,0.85)';const w=ctx.measureText(toast.text).width+40;
+  ctx.font=FONT(12);
+  ctx.fillRect(W/2-110,14,220,26);
+  ctx.strokeStyle=PAL.yellow;ctx.strokeRect(W/2-110+0.5,14.5,219,25);
+  ctx.fillStyle=PAL.yellow;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillText(toast.text,W/2,27);
+  ctx.textAlign='left';ctx.textBaseline='top';ctx.globalAlpha=1;
+}
+function fragHUD(){
+  ctx.font=FONT(10);ctx.fillStyle='rgba(244,208,63,0.7)';
+  ctx.textAlign='right';ctx.fillText('◆'.repeat(fragCount())+'◇'.repeat(3-fragCount()),W-8,6);
+  ctx.textAlign='left';
+}
+
+/* ---------------- scene machine ---------------- */
+let scene='TITLE',t=0,st=0; // t global ms, st scene ms
+const S={};
+function go(name){scene=name;st=0;if(S[name].enter)S[name].enter();}
+
+/* ================= TITLE ================= */
+S.TITLE={
+  enter(){setNoise&&AC&&setNoise(0);},
+  draw(){
+    ctx.fillStyle='#151a16';ctx.fillRect(0,0,W,H);
+    // street outside: dark, a door of the company
+    ctx.fillStyle=PAL.greenDk;ctx.fillRect(150,90,180,180);
+    ctx.fillStyle=PAL.greenDkr;ctx.fillRect(215,170,50,100);
+    ctx.fillStyle=PAL.term;ctx.font=FONT(11);ctx.textAlign='center';
+    ctx.fillText('GOOD DREAM CO.',240,110);
+    // protagonist outside — TRUE RED
+    drawPerson(120,220,PAL.red,2);
+    ctx.fillStyle=PAL.paper;ctx.font=FONT(26);
+    ctx.fillText('好 梦 有 限 公 司',240,40);
+    ctx.font=FONT(11);ctx.fillStyle=PAL.gray;
+    ctx.fillText('—— 猴子打字机 ——',240,72);
+    if(Math.floor(t/500)%2===0){ctx.fillStyle=PAL.yellow;ctx.font=FONT(13);ctx.fillText('点击进入公司',240,286);}
+    ctx.font=FONT(10);ctx.fillStyle=PAL.gray;
+    ctx.fillText('鼠标点击推进 · 弹幕关卡用 ↑↓/W/S 移动',240,304);
+    ctx.textAlign='left';
+  },
+  click(){audioInit();setNoise(0.05);go('INTRO');}
+};
+
+/* ================= 1 INTRO ================= */
+S.INTRO={
+  enter(){
+    say([
+      '「好梦有限公司」。你费了一番周章才被聘用进来。',
+      '它是全市最大的造梦公司。负责给订阅客户编写夜晚梦境。你本人是这家公司的多年订阅用户。',
+      '前台递给你工牌,和一张塑封的流程图。',
+      '流程图:接收剧情 → 编码转化 → 夜间投放 → 客户做梦。',
+      '你问:“梦境剧情是谁写的?”',
+      '前台微笑:“不是特定员工，我们有剧情生产机。”',
+      '话音未落,大厅里响起一声铃。所有人放下手头的事,朝同一个方向聚拢。',
+      '前台说:“快看，抽取剧情的每日仪式马上开始。”',
+    ],()=>go('LOTTERY'));
+  },
+  draw(){
+    officeBG();
+    drawPerson(60,180,PAL.orange,2); // green light turns red → orange
+    ctx.fillStyle=PAL.gray;ctx.font=FONT(10);
+    ctx.fillText('※ 你的红衣,在绿色护眼灯下泛着橙色。',20,26);
+    dlgDraw();fragHUD();
+  },
+  click(){dlgClick();}
+};
+
+/* ================= 1.5 LOTTERY RITUAL (shown, not told) ================= */
+const PLOT_ID='B3-417';
+const PLOT_TXT='你在一列永远到不了站的火车上。一个没有脸的检票员反复检你的票。';
+const LOTNAMES=['陈默','李疏','周砚','吴桐','郑一苇','沈昼','何星野','你'];
+S.LOTTERY={
+  phase:0,timer:0,nameT:0,nameIdx:0,walker:60,cabF:0,ballT:0,shown:0,
+  // elevator geometry: shaft with 5 drawers B1(top)..B5(bottom), cab travels between
+  FLOORS:5,TARGET:1, // index 1 = B2? we display B3 → index 2
+  enter(){this.phase=0;this.timer=0;this.nameT=0;this.nameIdx=0;this.walker=60;this.cabF=4;this.ballT=0;this.shown=0;this.TARGET=2;},
+  cabY(f){return 78+f*30;},
+  update(dt){
+    this.timer+=dt;
+    if(this.phase===0){ // name roulette on display
+      this.nameT+=dt;
+      const period=this.timer<2200?90:(this.timer<3200?200:400);
+      if(this.nameT>period){this.nameT=0;this.nameIdx=(this.nameIdx+1)%LOTNAMES.length;click1(0.08,1400);}
+      if(this.timer>4200){this.nameIdx=5;ding();this.phase=1;this.timer=0;} // 沈昼
+    }else if(this.phase===1){ // 沈昼 walks to the machine
+      if(this.timer>800){this.walker+=dt*0.06;
+        if(this.walker>=236){this.walker=236;this.phase=2;this.timer=0;click1(0.2,1000);}}
+    }else if(this.phase===2){ // presses B3, cab rises
+      if(this.timer>700){
+        this.cabF-=dt*0.0022;
+        if(this.cabF<=this.TARGET){this.cabF=this.TARGET;this.phase=3;this.timer=0;}
+      }
+    }else if(this.phase===3){ // drawer feeds a paper ball into the cab
+      if(this.timer>500){this.ballT+=dt;
+        if(this.ballT>900){this.phase=4;this.timer=0;click1(0.15,700);}}
+    }else if(this.phase===4){ // cab descends
+      this.cabF+=dt*0.0022;
+      if(this.cabF>=4){this.cabF=4;this.phase=5;this.timer=0;ding();}
+    }else if(this.phase===5){ // paper unfolds, plot revealed char by char
+      if(this.timer>600){this.shown=Math.min(PLOT_TXT.length,this.shown+dt*0.02);
+        if(Math.floor(this.shown)%2===0&&this.shown<PLOT_TXT.length)click1(0.03,2600);}
+    }
+  },
+  draw(){
+    officeBG();
+    ctx.fillStyle=PAL.gray;ctx.font=FONT(10);
+    ctx.fillText('■ 每日抽签仪式',20,26);
+    // ---- the machine: a miniature boxed elevator ----
+    const mx=300,my=60,mw=64,mh=170;
+    ctx.fillStyle='#242c26';ctx.fillRect(mx-8,my-16,mw+50,mh+30);       // housing
+    ctx.strokeStyle='#141a15';ctx.strokeRect(mx-7.5,my-15.5,mw+49,mh+29);
+    ctx.fillStyle='#0c0f0d';ctx.fillRect(mx,my,mw,mh);                   // shaft glass
+    ctx.strokeStyle=PAL.termDim;ctx.strokeRect(mx+0.5,my+0.5,mw-1,mh-1);
+    // drawers B1..B5 on the left wall of the shaft
+    ctx.font=FONT(9);
+    for(let f=0;f<5;f++){
+      const dy=this.cabY(f);
+      const open=(this.phase===3&&f===this.TARGET);
+      ctx.fillStyle=open?'#4a4030':'#1a201b';
+      ctx.fillRect(mx+2,dy+2,16,20);
+      ctx.strokeStyle='#333';ctx.strokeRect(mx+2.5,dy+2.5,15,19);
+      ctx.fillStyle=(this.phase>=2&&f===this.TARGET)?PAL.yellow:PAL.termDim;
+      ctx.fillText('B'+(f+1),mx+5,dy+8);
+    }
+    // cab
+    const cy=this.cabY(this.cabF);
+    ctx.fillStyle='#3a3a3a';ctx.fillRect(mx+24,cy,32,26);
+    ctx.fillStyle=this.phase>=3?'rgba(244,208,63,0.35)':'rgba(244,208,63,0.12)';
+    ctx.fillRect(mx+26,cy+2,28,22); // lit interior
+    ctx.strokeStyle='#111';ctx.strokeRect(mx+24.5,cy+0.5,31,25);
+    // paper ball: slides from drawer into cab during phase3, rides down after
+    if(this.phase===3&&this.ballT>0){
+      const p=Math.min(1,this.ballT/900);
+      const bx=mx+10+p*24, by=this.cabY(this.TARGET)+12;
+      ctx.fillStyle=PAL.paper;ctx.fillRect(bx,by,6,5);ctx.fillRect(bx+1,by-1,4,7);
+    }else if(this.phase>=4&&this.phase<5){
+      ctx.fillStyle=PAL.paper;ctx.fillRect(mx+37,cy+14,6,5);ctx.fillRect(mx+38,cy+13,4,7);
+    }
+    // floor buttons column
+    for(let f=0;f<5;f++){
+      const by=my+8+f*18;
+      ctx.fillStyle=(this.phase>=2&&f===this.TARGET)?PAL.yellow:'#39423b';
+      ctx.fillRect(mx+mw+14,by,10,10);
+    }
+    // display: rolling names
+    ctx.fillStyle='#060806';ctx.fillRect(mx-4,my-14,mw+8,12);
+    ctx.fillStyle=this.phase===0?PAL.term:PAL.yellow;ctx.font=FONT(10);ctx.textAlign='center';
+    ctx.fillText(this.phase===0?LOTNAMES[this.nameIdx]:'沈昼',mx+mw/2,my-13);
+    ctx.textAlign='left';
+    // ---- crowd + you (orange) + 沈昼 walking ----
+    drawPerson(40,214,'#6c7d6f',2);drawPerson(70,220,'#6c7d6f',2);drawPerson(100,212,'#6c7d6f',2);
+    drawPerson(132,222,PAL.orange,2); // you, watching
+    drawPerson(this.walker,190,'#8a9388',2); // 沈昼
+    if(this.phase>=1){ctx.fillStyle=PAL.gray;ctx.font=FONT(9);ctx.fillText('沈昼',this.walker,180);}
+    // ---- paper unfold panel ----
+    if(this.phase===5){
+      ctx.fillStyle=PAL.paper;ctx.fillRect(60,86,220,120);
+      ctx.strokeStyle='#8a8264';ctx.strokeRect(60.5,86.5,219,119);
+      // crumple creases
+      ctx.strokeStyle='rgba(120,110,80,0.4)';
+      ctx.beginPath();ctx.moveTo(80,90);ctx.lineTo(150,200);ctx.moveTo(240,90);ctx.lineTo(120,206);ctx.moveTo(64,150);ctx.lineTo(276,140);ctx.stroke();
+      ctx.fillStyle='#3a3220';ctx.font=FONT(11);
+      ctx.fillText('剧情 #'+PLOT_ID,74,96);
+      ctx.font=FONT(12);
+      wrapText(PLOT_TXT.slice(0,Math.floor(this.shown)),74,118,192,18);
+      if(this.shown>=PLOT_TXT.length){
+        ctx.fillStyle=PAL.yellow;ctx.font=FONT(12);ctx.textAlign='center';
+        if(Math.floor(t/500)%2)ctx.fillText('▶ 点击继续',240,290);
+        ctx.textAlign='left';
+      }
+    }
+    dlgDraw();fragHUD();
+  },
+  click(){
+    if(dlgClick())return;
+    if(this.phase===5&&this.shown>=PLOT_TXT.length){
+      say(['纸团展开的那一刻,没有人提出质疑。','这就是今晚要投放给订阅客户的统一梦境。','全公司立刻开始把它转化为梦境编码。','仪式结束。轮到你干活了。'],()=>go('REVIEW'));
+    }
+  }
+};
+
+/* ================= 2 REVIEW ================= */
+const REVIEWS=[
+ {u:'客户#04471',s:'★☆☆☆☆',txt:'梦里我在考试,但试卷是空白的，也写不上字。这个梦我10岁就做过了,能不能有点创意?'},
+ {u:'客户#11209',s:'★★☆☆☆',txt:'角色说到一半我的视角突然变成另一个人,前后剧情完全矛盾。'},
+ {u:'客户#00834',s:'★☆☆☆☆',txt:'我梦见自己在坠落,但是突然醒了。要求退款。'},
+ {u:'客户#??—??',s:'',txt:'我梦见了一句话，以为它是至理名言。但我醒来就忘了，退钱。',odd:true},
+ {u:'客户#07755',s:'★★☆☆☆',txt:'梦的结尾写着“未完待续”。我付的是全款。'},
+ {u:'客户#13640',s:'★☆☆☆☆',txt:'梦里所有人都背对着我，即使我前往他们的背面。客服说这是“氛围感”。'},
+];
+S.REVIEW={
+  idx:0,
+  enter(){this.idx=0;say(['第一天上班。你只想坐下来好好干活。','系统弹窗:「新人任务:处理今日客户差评(6条)」。','处理方式:阅读。系统将自动标记为已读。'],null);},
+  draw(){
+    officeBG();
+    // monitor
+    ctx.fillStyle='#0c0f0d';ctx.fillRect(70,40,340,190);
+    ctx.strokeStyle=PAL.termDim;ctx.strokeRect(70.5,40.5,339,189);
+    ctx.fillStyle=PAL.term;ctx.font=FONT(12);
+    ctx.fillText('客户反馈系统 v2.3        ['+(this.idx+1)+'/'+REVIEWS.length+']',84,50);
+    const r=REVIEWS[this.idx];
+    ctx.fillStyle=r.odd?'#9fe8a0':PAL.term;
+    ctx.fillText(r.u+'  '+r.s,84,78);
+    ctx.font=FONT(13);
+    wrapText('"'+r.txt+'"',84,100,312,18);
+    ctx.font=FONT(11);ctx.fillStyle=PAL.termDim;
+    ctx.fillText('[ 状态:已读 ✓ ]',84,196);
+    // odd review ink dot easter egg
+    if(r.odd&&!frags.tear&&Math.floor(t/300)%3!==0){
+      ctx.fillStyle='#1c2a1e';ctx.fillRect(376,170,14,14);
+      ctx.fillStyle=PAL.yellow;ctx.fillRect(381,175,4,4);
+    }
+    ctx.fillStyle=PAL.yellow;ctx.font=FONT(12);ctx.textAlign='center';
+    ctx.fillText(this.idx<REVIEWS.length-1?'▶ 点击屏幕:下一条':'▶ 点击屏幕:提交已读',240,244);
+    ctx.textAlign='left';
+    dlgDraw();toastDraw(16);fragHUD();
+  },
+  click(x,y){
+    if(dlgClick())return;
+    const r=REVIEWS[this.idx];
+    if(r.odd&&!frags.tear&&x>370&&x<396&&y>164&&y<190){
+      frags.tear=true;showToast('◆ 碎片「片语」已收集');return;}
+    if(this.idx<REVIEWS.length-1){this.idx++;click1(0.12,1800);}
+    else say(['6条差评,已读。什么也没有改变。','下午你要去找领导签一个字。','但通往领导办公室的走廊……装着密码门。'],()=>go('PUZZLE'));
+  }
+};
+
+/* ================= 3 PUZZLE (8-puzzle) ================= */
+S.PUZZLE={
+  grid:[],solved:false,noteFlipped:false,noteTaken:false,
+  enter(){
+    this.solved=false;this.noteFlipped=false;this.noteTaken=false;
+    // start solved then shuffle with random valid moves
+    this.grid=[1,2,3,4,5,6,7,8,0];
+    let blank=8;
+    for(let i=0;i<60;i++){
+      const opts=[];
+      const r=Math.floor(blank/3),c=blank%3;
+      if(r>0)opts.push(blank-3);if(r<2)opts.push(blank+3);
+      if(c>0)opts.push(blank-1);if(c<2)opts.push(blank+1);
+      const p=opts[ri(0,opts.length-1)];
+      this.grid[blank]=this.grid[p];this.grid[p]=0;blank=p;
+    }
+    if(this.isSolved())this.enter();
+    say(['走廊尽头,一扇门。门上嵌着一块滑块谜盘。','你只是想找领导签个字。'],null);
+  },
+  isSolved(){for(let i=0;i<8;i++)if(this.grid[i]!==i+1)return false;return true;},
+  draw(){
+    officeBG();
+    ctx.fillStyle=PAL.greenDkr;ctx.fillRect(180,50,120,180); // door
+    if(!this.solved){
+      const gx=192,gy=70,cs=32;
+      ctx.fillStyle='#11150f';ctx.fillRect(gx-4,gy-4,cs*3+8,cs*3+8);
+      ctx.font=FONT(16);ctx.textAlign='center';ctx.textBaseline='middle';
+      for(let i=0;i<9;i++){const v=this.grid[i];if(!v)continue;
+        const x=gx+(i%3)*cs,y=gy+Math.floor(i/3)*cs;
+        ctx.fillStyle=PAL.green;ctx.fillRect(x+1,y+1,cs-2,cs-2);
+        ctx.fillStyle=PAL.yellow;ctx.fillText(v,x+cs/2,y+cs/2);}
+      ctx.textAlign='left';ctx.textBaseline='top';
+      ctx.fillStyle=PAL.gray;ctx.font=FONT(10);
+      ctx.fillText('点击空格旁的滑块 · 复原 1~8',180,200);
+    }else{
+      // door open, empty office, note on desk
+      ctx.fillStyle='#3a4a3f';ctx.fillRect(190,60,100,160);
+      ctx.fillStyle='#5a4632';ctx.fillRect(205,150,70,30); // desk
+      // note
+      ctx.fillStyle=this.noteFlipped?'#c8b978':PAL.paper;
+      ctx.fillRect(228,142,26,18);
+      ctx.fillStyle=PAL.gray;ctx.font=FONT(10);
+      ctx.fillText(this.noteFlipped?'背面有一行铅笔字…':'桌上有一张便签。点它。',180,236);
+      if(this.noteFlipped){
+        ctx.fillStyle=PAL.yellow;ctx.font=FONT(13);ctx.textAlign='center';
+        ctx.fillText('「打字机也想睡觉。」',240,116);ctx.textAlign='left';
+      }else{
+        ctx.fillStyle='#333';ctx.font=FONT(12);ctx.textAlign='center';
+        ctx.fillText('开会中。',241,146);ctx.textAlign='left';
+      }
+      ctx.fillStyle=PAL.yellow;ctx.font=FONT(12);ctx.textAlign='center';
+      ctx.fillText('▶ 点击门外:离开',240,262);ctx.textAlign='left';
+    }
+    dlgDraw();toastDraw(16);fragHUD();
+  },
+  click(x,y){
+    if(dlgClick())return;
+    if(!this.solved){
+      const gx=192,gy=70,cs=32;
+      const c=Math.floor((x-gx)/cs),r=Math.floor((y-gy)/cs);
+      if(c>=0&&c<3&&r>=0&&r<3){
+        const i=r*3+c,b=this.grid.indexOf(0);
+        const br=Math.floor(b/3),bc=b%3;
+        if(Math.abs(br-r)+Math.abs(bc-c)===1){
+          this.grid[b]=this.grid[i];this.grid[i]=0;click1(0.15,1200);
+          if(this.isSolved()){this.solved=true;ding();
+            say(['密码门开了。','领导不在。'],null);}
+        }
+      }
+    }else{
+      if(x>220&&x<262&&y>134&&y<168){ // note
+        if(!this.noteFlipped){this.noteFlipped=true;click1(0.15,900);}
+        else if(!frags.note){frags.note=true;showToast('◆ 碎片「便签背面」已收集');}
+        return;
+      }
+      say(['字没签成。','回工位的路上,要穿过对面部门的走廊。','对面部门的同事,正"热情"地朝你走来。'],()=>go('DODGE'));
+    }
+  }
+};
+
+/* ================= 4 DODGE ================= */
+const BUZZWORDS='我们要打通底层逻辑形成闭环 赋能业务颗粒度对齐 抓手要闭环 闭环要抓手 沉淀方法论反哺生态 组合拳打出去 拉齐认知对焦目标 深挖用户心智 顶层设计落地执行两手抓 复盘沉淀反哺迭代 ';
+S.DODGE={
+  py:160,spits:[],time:0,hits:0,gold:null,goldSpawned:0,marq:0,over:false,
+  enter(){this.py=160;this.spits=[];this.time=0;this.hits=0;this.gold=null;this.goldSpawned=0;this.marq=0;this.over=false;
+    say(['跨部门交接,开始。','躲开唾沫星子。存活30秒。','(↑↓ 或 W/S 移动)'],null);},
+  update(dt){
+    if(dlg.active||this.over)return;
+    this.time+=dt;this.marq+=dt*0.06;
+    // move
+    const sp=0.18*dt;
+    if(keys['ArrowUp']||keys['w']||keys['W'])this.py-=sp;
+    if(keys['ArrowDown']||keys['s']||keys['S'])this.py+=sp;
+    this.py=clamp(this.py,60,250);
+    // spawn spits
+    if(Math.random()<dt/220){this.spits.push({x:W-40,y:rnd(60,260),v:rnd(0.12,0.22)});click1(0.04,600);}
+    // spawn golden word 逃 up to 3 times, only if not yet collected
+    if(!frags.word&&!this.gold&&this.goldSpawned<3&&this.time>5000&&Math.random()<dt/2600){
+      this.gold={x:W-40,y:rnd(70,250),v:0.09};this.goldSpawned++;}
+    for(const s of this.spits)s.x-=s.v*dt;
+    this.spits=this.spits.filter(s=>s.x>-10);
+    if(this.gold){this.gold.x-=this.gold.v*dt;if(this.gold.x<-14)this.gold=null;}
+    // collision
+    const px=60,pw=16,ph=24;
+    for(const s of this.spits){
+      if(!s.hit&&s.x>px-4&&s.x<px+pw&&s.y>this.py-4&&s.y<this.py+ph){
+        s.hit=true;this.hits++;buzz();
+        if(this.hits>=3){this.over=true;say(['你被喷得睁不开眼。','"没事吧?我再从头讲一遍。"'],()=>{S.DODGE.enter();});return;}
+      }
+    }
+    if(this.gold&&this.gold.x>px-6&&this.gold.x<px+pw+4&&this.gold.y>this.py-8&&this.gold.y<this.py+ph+4){
+      this.gold=null;frags.word=true;showToast('◆ 碎片「一个字」已收集');
+    }
+    if(this.time>=30000){this.over=true;ding();
+      say(['对方终于说完了。','你一个字都没记住。','回到工位,导出今天的梦境编码。'],()=>go('CRASH'));}
+  },
+  draw(){
+    officeBG();
+    // marquee
+    ctx.fillStyle='#0c0f0d';ctx.fillRect(0,28,W,20);
+    ctx.fillStyle=PAL.termDim;ctx.font=FONT(12);
+    const off=this.marq%600;
+    ctx.fillText(BUZZWORDS+BUZZWORDS,20-off,32);
+    // colleague right
+    drawPerson(W-56,150,'#6c7d6f',2);
+    ctx.fillStyle=PAL.gray;ctx.font=FONT(10);ctx.fillText('对面部门',W-70,196);
+    // player
+    drawPerson(60,this.py,PAL.orange,2);
+    // spits
+    ctx.fillStyle='#dfeee2';
+    for(const s of this.spits)if(!s.hit)ctx.fillRect(s.x,s.y,5,3);
+    if(this.gold){
+      ctx.fillStyle=PAL.yellow;ctx.font=FONT(16);
+      if(Math.floor(t/150)%2)ctx.fillText('逃',this.gold.x,this.gold.y);
+      else{ctx.fillStyle='#fff';ctx.fillText('逃',this.gold.x,this.gold.y);}
+    }
+    // HUD
+    ctx.fillStyle=PAL.term;ctx.font=FONT(12);
+    ctx.fillText('存活 '+Math.max(0,Math.ceil((30000-this.time)/1000))+'s   被喷:'+this.hits+'/3',16,54);
+    dlgDraw();toastDraw(16);fragHUD();
+  },
+  click(){dlgClick();}
+};
+
+/* ================= 5 CRASH ================= */
+S.CRASH={
+  p:0,phase:0,wait:0,flash:0, // phase 0 rise,1 stuck,2 error,3 restart
+  enter(){this.p=0;this.phase=0;this.wait=0;this.flash=0;
+    say(['17:00。距离天黑还有 4 小时。','今天的梦境编码,开始导出。'],null);},
+  update(dt){
+    if(dlg.active)return;
+    if(this.phase===0){this.p+=dt*0.011;if(this.p>=99){this.p=99;this.phase=1;this.wait=0;}}
+    else if(this.phase===1){this.wait+=dt;if(this.wait>3000){this.phase=2;this.wait=0;buzz();this.flash=600;}}
+    else if(this.phase===2){this.wait+=dt;if(this.flash>0)this.flash-=dt;
+      if(this.wait>4200){this.phase=3;this.p=0;
+        say(['系统时钟在跳。19:0□……你看不清最后一位数字。','只知道:距离天黑,不到 2 小时。','你重新点了导出。这一次,进度条走得更慢了。'],null);}}
+    else if(this.phase===3){this.p+=dt*0.004;
+      if(this.p>=50){say(['……','你盯着50%,…不想亲眼看到结果了。','反正今晚,你也会梦到自己公司生产的梦。'],()=>go('NIGHT'));this.phase=4;}}
+  },
+  draw(){
+    officeBG();
+    // ---- glitching system clock, top-left: digits jump, unreadable ----
+    if(this.phase>=2){
+      ctx.font=FONT(10);ctx.fillStyle=PAL.gray;ctx.fillText('系统时钟',12,14);
+      ctx.font=FONT(15);
+      const slots=['1','9',':','0','0'];
+      let gx=12;
+      for(let i=0;i<slots.length;i++){
+        let ch=slots[i];
+        if(ch!==':'&&Math.random()<0.55)ch=''+ri(0,9);            // digit refuses to settle
+        const ox=rnd(-1.5,1.5),oy=rnd(-2,2);
+        if(Math.random()<0.25){                                    // ghost double-print
+          ctx.fillStyle='rgba(212,114,74,0.5)';
+          ctx.fillText(Math.random()<0.5?''+ri(0,9):ch,gx+ox+rnd(-3,3),26+oy+rnd(-3,3));}
+        ctx.fillStyle='rgba(51,255,51,'+rnd(0.25,1)+')';
+        ctx.fillText(ch,gx+ox,26+oy);
+        gx+=(ch===':'?7:11);
+      }
+      if(Math.random()<0.12){ctx.fillStyle='rgba(51,255,51,0.15)';ctx.fillRect(8,22,70,3);} // scanline smear
+    }
+    ctx.fillStyle='#0c0f0d';ctx.fillRect(90,80,300,120);
+    ctx.strokeStyle=PAL.termDim;ctx.strokeRect(90.5,80.5,299,119);
+    ctx.fillStyle=PAL.term;ctx.font=FONT(12);
+    ctx.fillText('DreamEncoder.exe —— 导出中',104,92);
+    // bar
+    ctx.strokeStyle=PAL.term;ctx.strokeRect(104.5,130.5,271,18);
+    ctx.fillStyle=PAL.term;ctx.fillRect(106,132,Math.floor(268*this.p/100),15);
+    ctx.fillText(Math.floor(this.p)+'%',104,158);
+    if(this.phase===1&&Math.floor(t/250)%2)ctx.fillText('…',360,158);
+    if(this.phase===2){
+      if(this.flash>0&&Math.floor(t/80)%2){ctx.fillStyle='rgba(192,57,43,0.25)';ctx.fillRect(0,0,W,H);}
+      ctx.fillStyle='#160b0b';ctx.fillRect(120,110,240,80);
+      ctx.strokeStyle=PAL.red;ctx.strokeRect(120.5,110.5,239,79);
+      ctx.fillStyle=PAL.red;ctx.font=FONT(13);ctx.textAlign='center';
+      ctx.fillText('⚠ 致命错误',240,124);
+      ctx.font=FONT(12);ctx.fillStyle=PAL.paper;
+      ctx.fillText('梦境编码溢出。',240,146);
+      ctx.fillText('今日产出已清零。',240,164);
+      ctx.textAlign='left';
+    }
+    ctx.fillStyle=PAL.gray;ctx.font=FONT(10);
+    ctx.fillText(this.phase<2?'(你只能看着。)':'',104,212);
+    dlgDraw();fragHUD();
+  },
+  click(){dlgClick();}
+};
+
+/* ================= 6 NIGHT ================= */
+S.NIGHT={
+  trainX:0,
+  enter(){setNoise(0.02);this.trainX=0;
+    say(['深夜。你按订阅协议启动了脑机接口。','今晚他们投放的,正是早上那个纸团里的剧情。','你在一列永远到不了站的火车上。','对面的检票员没有脸。他检了你三次票，也许次数更多。','画面喧哗了一阵子。检票员开始说些题外话。','他说这趟旅途也许没有尽头。','他说检票与否也许没什么意义。','画面逐渐撕裂，他说也许他本身也并无意义。','醒来时,枕头是湿的。分不清打湿它的是汗水，泪水还是口水。','你决定弄清楚剧情到底是怎么来的，这也是你入职的最初动机。'],()=>go('SABOTAGE'));},
+  update(dt){this.trainX+=dt*0.08;},
+  draw(){
+    ctx.fillStyle='#050605';ctx.fillRect(0,0,W,H);
+    // ---- the dream: an endless train car, badly rendered ----
+    const jx=Math.random()<0.15?ri(-4,4):0, jy=Math.random()<0.15?ri(-3,3):0;
+    // car body
+    ctx.fillStyle='#141a20';ctx.fillRect(40+jx,70+jy,400,140);
+    ctx.strokeStyle='#0a0e12';ctx.strokeRect(40.5+jx,70.5+jy,399,139);
+    // windows: scenery scrolls but never changes (loop of identical posts)
+    for(let i=0;i<5;i++){
+      const wx=60+i*80+jx;
+      ctx.fillStyle='#0a0f14';ctx.fillRect(wx,84+jy,56,40);
+      const off=(this.trainX)%80;
+      ctx.fillStyle='#1c2a30';
+      ctx.fillRect(wx+((80-off)%80)*0.7,88+jy,4,32); // the same pole, forever
+      if(Math.random()<0.08){ctx.fillStyle='#2c1c1c';ctx.fillRect(wx,84+jy+ri(0,36),56,3);} // tear
+    }
+    // seats
+    ctx.fillStyle='#1a222a';ctx.fillRect(80+jx,170+jy,50,40);ctx.fillRect(300+jx,170+jy,50,40);
+    // you, asleep-in-dream (orange, flickers)
+    if(Math.random()<0.92)drawPerson(92+jx,150+jy,PAL.orange,2);
+    // the faceless conductor: head is a smooth blank
+    const cx2=310+jx,cy2=142+jy;
+    ctx.fillStyle='#3a3f45';ctx.fillRect(cx2+2,cy2+6,12,10);          // uniform
+    ctx.fillStyle='#2b2b2b';ctx.fillRect(cx2+2,cy2+16,4,8);ctx.fillRect(cx2+10,cy2+16,4,8);
+    ctx.fillStyle='#9aa0a6';ctx.fillRect(cx2+4,cy2,8,6);              // blank head, no hair no face
+    if(Math.random()<0.1){ctx.fillStyle='#9aa0a6';ctx.fillRect(cx2+4,cy2,8,6);} // face refuses to load
+    ctx.fillStyle='#c9c9c9';ctx.fillRect(cx2-4,cy2+9,5,3);            // ticket, again
+    // glitch bars + plot words leaking
+    for(let i=0;i<5;i++)if(Math.random()<0.35){
+      ctx.fillStyle=['#22301f','#3a2020','#20203a'][ri(0,2)];
+      ctx.fillRect(ri(0,W-80),ri(0,H-40),ri(10,80),ri(2,8));}
+    if(Math.random()<0.06){ctx.fillStyle='rgba(212,114,74,0.15)';ctx.fillRect(0,ri(0,H),W,ri(2,6));}
+    if(Math.random()<0.05){
+      ctx.fillStyle='rgba(244,208,63,0.5)';ctx.font=FONT(11);
+      ctx.fillText(['#'+PLOT_ID,'到不了站的','我不是我','请出示车票'][ri(0,3)],ri(40,340),ri(30,60));}
+    dlgDraw();fragHUD();
+  },
+  click(){dlgClick();}
+};
+
+/* ================= 7 SABOTAGE ================= */
+S.SABOTAGE={
+  names:[],done:false,
+  enter(){this.done=false;
+    this.names=['陈默','李疏','周砚','吴桐','郑一苇','沈昼','何星野'].map(n=>({n,rep:false}));
+    setNoise(0.03);
+    say(['在某个你得到权限碰抽签机的凌晨1点。你潜回办公室。','抽签机静静立在那里——微缩的箱式电梯,楼层按钮还亮着。','明天的抽签名单,就存在旁边的终端里。','把每一个名字,都换成你自己的。'],null);},
+  draw(){
+    officeBG(1);
+    // terminal
+    ctx.fillStyle='#080b09';ctx.fillRect(120,50,240,210);
+    ctx.strokeStyle=PAL.termDim;ctx.strokeRect(120.5,50.5,239,209);
+    ctx.fillStyle=PAL.term;ctx.font=FONT(12);
+    ctx.fillText('明日抽签名单 lottery.cfg',134,60);
+    ctx.font=FONT(13);
+    this.names.forEach((o,i)=>{
+      const y=84+i*22;
+      ctx.fillStyle=o.rep?PAL.yellow:PAL.term;
+      ctx.fillText((i+1)+'. '+(o.rep?'你':o.n),140,y);
+      if(!o.rep){ctx.fillStyle=PAL.termDim;ctx.fillText('[替换]',300,y);}
+    });
+    ctx.fillStyle=PAL.gray;ctx.font=FONT(10);
+    ctx.fillText('点击 [替换] 逐个修改',134,242);
+    dlgDraw();fragHUD();
+  },
+  click(x,y){
+    if(dlgClick())return;
+    if(this.done)return;
+    this.names.forEach((o,i)=>{
+      const ly=84+i*22;
+      if(!o.rep&&x>294&&x<352&&y>ly-4&&y<ly+16){o.rep=true;click1(0.15,1500);}
+    });
+    if(this.names.every(o=>o.rep)){this.done=true;ding();
+      say(['保存成功。','明天的抽签,只会抽到一个人。'],()=>go('DOOR'));}
+  }
+};
+
+/* ================= 8 DOOR ================= */
+S.DOOR={
+  open:0,opening:false,
+  enter(){this.open=0;this.opening=false;
+    say(['清晨。仪式开始。','抽签机的显示屏跳出你的名字。无人异议。','你走向剧情生产机,按下"目标楼层:B1"。电梯厢下降,带回一个纸团。','你暂时没有展开它。你绕到了机器背后。','机器背后是个高大的房间，没有锁。似乎所有人都默认它从不需要锁。'],null);},
+  update(dt){
+    if(this.opening){this.open+=dt*0.0006;
+      if(this.open>=1){go('MONKEY');}}
+  },
+  draw(){
+    ctx.fillStyle=PAL.greenDkr;ctx.fillRect(0,0,W,H);
+    // big door
+    ctx.fillStyle='#2a2f2a';ctx.fillRect(160,60,160,220);
+    ctx.strokeStyle='#111';ctx.strokeRect(160.5,60.5,159,219);
+    // light gap grows
+    const g=this.open*160;
+    ctx.fillStyle=PAL.yellow;ctx.fillRect(240-g/2,60,g,220);
+    drawPerson(120,220,PAL.orange,2);
+    if(!this.opening&&!dlg.active){
+      ctx.fillStyle=PAL.yellow;ctx.font=FONT(13);ctx.textAlign='center';
+      if(Math.floor(t/500)%2)ctx.fillText('▶ 推开门',240,300);
+      ctx.textAlign='left';
+    }
+    dlgDraw();fragHUD();
+  },
+  click(x,y){
+    if(dlgClick())return;
+    if(!this.opening){this.opening=true;clatterOn=true;clatterRate=1;setNoise(0.02);}
+  }
+};
+
+/* ================= 9 MONKEY ROOM ================= */
+const WORDS=['醒来','要逃跑','回家','窗外有光','再见','救','海','它们也想睡觉','妈妈','别关灯'];
+const CHPOOL='的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严';
+S.MONKEY={
+  timer:120,stream:[],escMsg:0,monkeyPhase:0,ended:false,choice:false,
+  enter(){this.timer=120;this.stream=[];this.escMsg=0;this.ended=false;this.choice=false;
+    clatterOn=true;clatterRate=4;setNoise(0);
+    say(['门开了。','十万只猴子,坐在十万台打字机前。','房间顶部,一台电脑实时监测着它们敲出的一切。','凑成自然语言的句子被实时记录;凑满一页,就打印,揉成纸团,塞进随机的抽屉。','这就是剧情生产机。这就是全部。'],null);},
+  update(dt){
+    this.monkeyPhase+=dt*0.02;
+    if(dlg.active||this.ended)return;
+    this.timer-=dt/1000;
+    if(this.escMsg>0)this.escMsg-=dt;
+    // stream chars
+    if(Math.random()<dt/45){
+      if(Math.random()<0.06){const w=WORDS[ri(0,WORDS.length-1)];this.stream.push({s:w,hot:true,t:0});}
+      else this.stream.push({s:CHPOOL[ri(0,CHPOOL.length-1)],hot:false,t:0});
+      if(this.stream.length>60)this.stream.shift();
+    }
+    if(this.timer<=0){this.timer=0;this.ended=true;
+      if(fragCount()>=3){this.choice=true;}
+      else say(['十万个两分钟过去了，你知道再看十万个结局也一样。','你转身,把门轻轻关上。'],()=>go('END_STD'));
+    }
+  },
+  draw(){
+    // warm room
+    ctx.fillStyle='#3a3320';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='rgba(244,208,63,0.10)';ctx.fillRect(0,0,W,H);
+    // bulbs
+    for(let i=0;i<5;i++){ctx.fillStyle=PAL.yellow;ctx.fillRect(50+i*95,8,6,6);}
+    // monkeys grid
+    for(let r=0;r<5;r++)for(let c=0;c<13;c++){
+      const x=16+c*36,y=44+r*38;
+      drawMonkey(x,y,2,this.monkeyPhase+r*1.7+c*0.9);
+    }
+    // center monitor
+    ctx.fillStyle='#0a0c0a';ctx.fillRect(120,236,240,64);
+    ctx.strokeStyle=PAL.termDim;ctx.strokeRect(120.5,236.5,239,63);
+    ctx.font=FONT(13);
+    let cx=128,cy=244;
+    for(const it of this.stream){
+      const w=ctx.measureText(it.s).width+2;
+      if(cx+w>352){cx=128;cy+=17;if(cy>282){this.stream.splice(0,10);break;}}
+      if(it.hot&&Math.floor(t/180)%2)ctx.fillStyle=PAL.yellow;
+      else if(it.hot)ctx.fillStyle='#fff';
+      else ctx.fillStyle=PAL.termDim;
+      ctx.fillText(it.s,cx,cy);cx+=w;
+    }
+    // timer
+    if(!this.ended){
+      ctx.fillStyle='#fff';ctx.font=FONT(16);ctx.textAlign='center';
+      ctx.fillText(Math.ceil(this.timer)+'',240,18);
+      ctx.textAlign='left';
+    }
+    if(this.escMsg>0){
+      ctx.fillStyle='rgba(244,208,63,'+Math.min(1,this.escMsg/1000)+')';
+      ctx.font=FONT(11);ctx.fillText('你不能离开。它们也不能。',8,H-16);
+    }
+    if(this.choice){
+      ctx.fillStyle='rgba(0,0,0,0.6)';ctx.fillRect(0,0,W,H);
+      ctx.fillStyle=PAL.paper;ctx.font=FONT(14);ctx.textAlign='center';
+      ctx.fillText('十万个两分钟过去了。',240,110);
+      ctx.fillText('角落里,有一台空着的打字机。',240,134);
+      ctx.fillStyle='#111';
+      ctx.fillStyle=PAL.greenDk;ctx.fillRect(100,180,120,34);ctx.fillRect(260,180,120,34);
+      ctx.strokeStyle=PAL.paper;ctx.strokeRect(100.5,180.5,119,33);
+      ctx.strokeStyle=PAL.yellow;ctx.strokeRect(260.5,180.5,119,33);
+      ctx.fillStyle=PAL.paper;ctx.fillText('关上门',160,190);
+      ctx.fillStyle=PAL.yellow;ctx.fillText('坐下',320,190);
+      ctx.textAlign='left';ctx.textBaseline='top';
+    }
+    dlgDraw();fragHUD();
+  },
+  click(x,y){
+    if(dlgClick())return;
+    if(this.choice){
+      if(x>=100&&x<=220&&y>=180&&y<=214)go('END_STD');
+      else if(x>=260&&x<=380&&y>=180&&y<=214)go('END_HIDDEN');
+      return;
+    }
+    if(!this.ended)this.escMsg=2500;
+  },
+  key(){if(!this.ended&&!dlg.active)this.escMsg=2500;}
+};
+
+/* ================= ENDINGS ================= */
+S.END_STD={
+  enter(){clatterOn=false;setNoise(0.04);
+    say(['你走出公司大门。','沐浴在自然光下。','你的衣服,重新变回了红色。','你提交了辞呈，也取消了梦境订阅。','你不再那么恐惧没有梦境的夜晚了。'],null);this.fin=false;
+    dlg.done=()=>{this.fin=true;setNoise(0);};},
+  draw(){
+    // dawn outside
+    ctx.fillStyle='#28303a';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#c9b48a';ctx.fillRect(0,0,W,60); // pale sky band
+    ctx.fillStyle='#3a4450';ctx.fillRect(120,90,240,190);
+    drawPerson(80,220,PAL.red,2); // outside → true red again
+    if(this.fin){
+      ctx.fillStyle=PAL.paper;ctx.font=FONT(20);ctx.textAlign='center';
+      ctx.fillText('标准结局',240,110);
+      ctx.font=FONT(12);ctx.fillStyle=PAL.gray;
+      ctx.fillText('碎片 '+fragCount()+'/3'+(fragCount()<3?' —— 也许还有另一种结局。':''),240,150);
+      ctx.fillStyle=PAL.yellow;ctx.fillText('▶ 点击:重新开始',240,190);
+      ctx.textAlign='left';
+    }
+    dlgDraw();
+  },
+  click(){if(dlgClick())return;if(this.fin)location.reload();}
+};
+S.END_HIDDEN={
+  enter(){clatterOn=true;clatterRate=5;this.fin=false;this.phase=0;this.px=380;
+    say(['你走进去。没有一只猴子提出异议。','角落那台打字机,好像还残留着上一只猴子的体温。','你坐了下来。'],()=>{this.phase=1;});},
+  update(dt){if(this.phase===1){this.px-=dt*0.02;if(this.px<=330){this.phase=2;
+    say(['第100,001台打字机,开始作响。','某一夜,订阅客户们做了一个至少剧情善始善终的梦。','醒来后枕头湿了。尽管不记得为什么流泪，但他们知道浸湿枕头的是眼泪。'],()=>{this.fin=true;});}}},
+  draw(){
+    ctx.fillStyle='#3a3320';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='rgba(244,208,63,0.12)';ctx.fillRect(0,0,W,H);
+    for(let r=0;r<5;r++)for(let c=0;c<12;c++)drawMonkey(16+c*36,44+r*38,2,t*0.02+r+c);
+    // you at the corner desk
+    drawPerson(this.phase===0?380:this.px||330,196,PAL.orange,2);
+    ctx.fillStyle='#333';ctx.fillRect((this.phase===0?380:this.px||330)-6,222,28,6);
+    if(this.fin){
+      ctx.fillStyle='rgba(0,0,0,0.55)';ctx.fillRect(0,0,W,H);
+      ctx.fillStyle=PAL.yellow;ctx.font=FONT(20);ctx.textAlign='center';
+      ctx.fillText('隐藏结局:第十万零一只',240,120);
+      ctx.font=FONT(12);ctx.fillStyle=PAL.paper;
+      ctx.fillText('碎片 3/3 —— 你听见了它们说的话。',240,160);
+      ctx.fillStyle=PAL.gray;ctx.fillText('▶ 点击:重新开始',240,196);
+      ctx.textAlign='left';
+    }
+    dlgDraw();
+  },
+  click(){if(dlgClick())return;if(this.fin)location.reload();}
+};
+
+/* ---------------- input ---------------- */
+const keys={};
+addEventListener('keydown',e=>{keys[e.key]=true;
+  if(scene==='MONKEY'&&S.MONKEY.key)S.MONKEY.key(e);
+  if(e.key==='Escape')e.preventDefault();});
+addEventListener('keyup',e=>{keys[e.key]=false;});
+cv.addEventListener('mousedown',e=>{
+  audioInit();
+  const r=cv.getBoundingClientRect();
+  const x=(e.clientX-r.left)*W/r.width, y=(e.clientY-r.top)*H/r.height;
+  if(S[scene].click)S[scene].click(x,y);
+});
+
+/* ---------------- main loop ---------------- */
+let last=performance.now();
+function loop(now){
+  const dt=Math.min(50,now-last);last=now;t+=dt;st+=dt;
+  dlgUpdate(dt);
+  if(S[scene].update)S[scene].update(dt);
+  S[scene].draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
